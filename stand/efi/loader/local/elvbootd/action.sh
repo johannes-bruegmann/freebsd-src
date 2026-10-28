@@ -97,18 +97,34 @@ summary_act() {
 # '# elvbootd at=<time>' -- without the sentinel's answer hashes (.answer,
 # .answer.first: salted with a salt that is on the card, eight bits of
 # preimage for the first; the owner's class of answer is nobody's to read
-# from a file). The stamp leads the name: the counter starts
-# at 1 again when the record chain starts anew, the stamp keeps the order.
+# from a file). The stamp leads the name and is the kernel's boot time
+# (kern.boottime): every run of one boot computes the same name, so the
+# later runs find their file by name alone, and a counter that starts at
+# 1 again when the record chain starts anew never lands in the file of an
+# older boot that carried the same counter; the stamp keeps the order.
+# Without a boot time (the replay's mocks) the stamp is the time of the
+# run and the file is found by its counter, as before.
 # The 200 newest stay. Assumes the loader published the counter (book_act's
 # leaf); without it the stamp alone names the file and no later run finds it.
 kenv_act() {
-	local c d f n iso prev a since
+	local c d f n iso prev a since bt stamp
 	c=$($KENV -q "loader.trust.$ELV_GATE_LOADER.counter" 2>/dev/null)
 	d="$ELV_STATE/boots"
 	iso=$($DATE -u +%Y-%m-%dT%H:%M:%SZ)
 	$MKDIR -p "$d"
+	bt=$($SYSCTL -n kern.boottime 2>/dev/null | $SED 's/^{ sec = \([0-9]*\),.*/\1/')
+	case "$bt" in
+	''|*[!0-9]*) bt=""; stamp=$($DATE -u +%Y%m%dT%H%M%SZ) ;;
+	*) stamp=$($DATE -u -r "$bt" +%Y%m%dT%H%M%SZ) ;;
+	esac
 	f=""
-	[ -n "$c" ] && f=$($FIND "$d" -type f -name "[0-9]*T[0-9]*Z-$c.kenv" | $SORT | $TAIL -n 1)
+	if [ -n "$c" ]; then
+		if [ -f "$d/$stamp-$c.kenv" ]; then
+			f="$d/$stamp-$c.kenv"
+		elif [ -z "$bt" ]; then
+			f=$($FIND "$d" -type f -name "[0-9]*T[0-9]*Z-$c.kenv" | $SORT | $TAIL -n 1)
+		fi
+	fi
 	if [ -n "$f" ]; then
 		since=$($HEAD -n 1 "$f" | $SED 's/.* at=\([^ ]*\).*/\1/')
 		{
@@ -126,7 +142,7 @@ kenv_act() {
 	{
 		printf '# counter=%s at=%s prev=%s\n' "${c:-none}" "$iso" "${prev:+$($SHA256 -q "$prev")}"
 		$KENV | $GREP '^loader\.trust\.' | $GREP -v '\.answer\(\.first\)\{0,1\}='
-	} > "$d/$($DATE -u +%Y%m%dT%H%M%SZ)-${c:-0}.kenv"
+	} > "$d/$stamp-${c:-0}.kenv"
 	n=$($FIND "$d" -type f -name '[0-9]*T[0-9]*Z-*.kenv' | $WC -l | $TR -d ' ')
 	[ "$n" -gt 200 ] || return 0
 	$FIND "$d" -type f -name '[0-9]*T[0-9]*Z-*.kenv' | $AWK -F/ '{ print $NF }' | $SORT | $HEAD -n $((n - 200)) | while IFS= read -r f; do
