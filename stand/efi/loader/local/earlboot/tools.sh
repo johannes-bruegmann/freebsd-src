@@ -57,6 +57,7 @@ PS=/bin/ps # test:silent
 RM=/bin/rm
 RMDIR=/bin/rmdir
 SED=/usr/bin/sed
+SENDMAIL=/usr/sbin/sendmail # test:tee
 SHA256=/sbin/sha256
 SHUTDOWN=/sbin/shutdown # test:note
 SLEEP=/bin/sleep

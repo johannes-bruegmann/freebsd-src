@@ -150,6 +150,42 @@ kenv_act() {
 	done
 }
 
+# mail_act -- the snapshot of this boot by mail, to the owner's address in
+# the stage (ELV_MAIL_TO, the engine's ELEBAKE_MAIL_TO; empty: nothing is
+# sent). Bound after kenv_act in the same phase it mails the file kenv_act
+# wrote or appended: at STARTUP the loader's leaves with the chain header
+# (counter, time, sha256 of the predecessor), at SHUTDOWN the same file
+# with the session's appraisals and spool lines under it. One mail per run,
+# the subject "<host>: elvboot[<phase>]: boot <counter> <stamp>", the body
+# the file as it is -- the mail is a copy of the record at that moment, the
+# receiving mailbox keeps the time of arrival, the chain header ties the
+# mails of consecutive boots together. Delivery is the host's MTA
+# (sendmail -t -oi, dma on this host: queued when the smarthost is away,
+# so the SHUTDOWN mail leaves with the next boot). The file is found as
+# kenv_act finds it: by the kernel's boot time and the counter, by the
+# counter alone in the replay. Assumes kenv_act ran first; without its file
+# nothing is sent.
+mail_act() {
+	local c d f bt stamp
+	[ -n "$ELV_MAIL_TO" ] || return 0
+	c=$($KENV -q "loader.trust.$ELV_GATE_LOADER.counter" 2>/dev/null)
+	d="$ELV_STATE/boots"
+	bt=$($SYSCTL -n kern.boottime 2>/dev/null | $SED 's/^{ sec = \([0-9]*\),.*/\1/')
+	case "$bt" in
+	''|*[!0-9]*) bt=""; stamp=$($DATE -u +%Y%m%dT%H%M%SZ) ;;
+	*) stamp=$($DATE -u -r "$bt" +%Y%m%dT%H%M%SZ) ;;
+	esac
+	f="$d/$stamp-${c:-0}.kenv"
+	if [ ! -f "$f" ] && [ -z "$bt" ] && [ -n "$c" ]; then
+		f=$($FIND "$d" -type f -name "[0-9]*T[0-9]*Z-$c.kenv" | $SORT | $TAIL -n 1)
+	fi
+	[ -n "$f" ] && [ -f "$f" ] || return 0
+	{
+		printf 'To: %s\nSubject: %s: elvboot[%s]: boot %s %s\n\n' "$ELV_MAIL_TO" "$($HOSTNAME -s)" "$ELV_PHASE" "${c:-none}" "${f##*/}"
+		$CAT "$f"
+	} | $SENDMAIL -t -oi
+}
+
 # witness_anchor_act <gate> -- the production's own reading of the
 # witness anchor: the table the loader published this boot
 # (loader.trust.inventory.witnesses and the .witness.<name>.medium/.digest
