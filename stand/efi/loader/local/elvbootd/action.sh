@@ -55,7 +55,7 @@ replay_act() {
 	local f="$ELV_STATE/pending-log" line
 	[ -f "$f" ] || return 0
 	while IFS= read -r line; do
-		[ -n "$line" ] && $LOGGER -t elvboot -p security.notice "$line"
+		[ -n "$line" ] && $LOGGER -t elvboot -p security.info "$line"
 	done < "$f"
 	$RM -f "$f"
 }
@@ -85,7 +85,7 @@ summary_act() {
 	tpm=$($KENV -q loader.trust.recordlock.tpm.keyfile 2>/dev/null | $SED 's/,unsealed.*//; s/.*key=//')
 	att=$($KENV -q loader.trust.kernelpost.attempts 2>/dev/null)
 	custody=$($SED -n 's/^gate=custody verdict=//p' "$ELV_STATE/appraisal-custody" 2>/dev/null)
-	$LOGGER -t elvboot -p security.notice "boot summary: gates=[${gates# }] record=[${rec:-none}] tpm.key=${tpm:-none} attempts=${att:-?} custody=${custody:-none}"
+	$LOGGER -t elvboot -p security.info "boot summary: gates=[${gates# }] record=[${rec:-none}] tpm.key=${tpm:-none} attempts=${att:-?} custody=${custody:-none}"
 }
 
 # kenv_act -- the loader's kenv of this boot, kept under
@@ -205,13 +205,13 @@ witness_anchor_act() {
 	TPM2TOOLS_TCTI=device:/dev/tpm0; export TPM2TOOLS_TCTI
 	want=$($TPM2_NVREAD "$idx" 2>/dev/null | $OD -An -tx1 | $TR -d ' \n')
 	if [ -z "$want" ]; then
-		$LOGGER -t elvboot -p security.notice "witness anchor absent (index $idx does not read): the table of this boot is $have"
+		$LOGGER -t elvboot -p security.info "witness anchor absent (index $idx does not read): the table of this boot is $have"
 	elif [ "$want" = "$have" ]; then
-		$LOGGER -t elvboot -p security.notice "witness anchor match: $have"
+		$LOGGER -t elvboot -p security.info "witness anchor match: $have"
 	else
 		GATE_VERDICT=fail; FAILED="$FAILED witness-anchor"
 		spool_act "$1"
-		$LOGGER -t elvboot -p security.notice "witness anchor DIFFERS: the index holds $want, this boot's table is $have"
+		$LOGGER -t elvboot -p security.info "witness anchor DIFFERS: the index holds $want, this boot's table is $have"
 	fi
 }
 
@@ -255,10 +255,10 @@ smart_anchor_act() {
 	    $TPM2_NVWRITE "$idx" --auth="session:$s" --input="$f" 2>/dev/null; then
 		$TPM2_FLUSHCONTEXT "$s" 2>/dev/null
 		$TPM2_PCREXTEND "$cap:sha256=e77d35bc1f1b86c4267bfba0d4b874afad6ebc964b8367b05b817ee557a70e8f" 2>/dev/null
-		$LOGGER -t elvboot -p security.notice "shutdown anchor written: hours=$hours read=$rd written=$wr medium=${medium:--}"
+		$LOGGER -t elvboot -p security.info "shutdown anchor written: hours=$hours read=$rd written=$wr medium=${medium:--}"
 	else
 		$TPM2_FLUSHCONTEXT "$s" 2>/dev/null
-		$LOGGER -t elvboot -p security.notice "shutdown anchor NOT written (index $idx, pcr $cap): the next boot's SmartStep will fall"
+		$LOGGER -t elvboot -p security.info "shutdown anchor NOT written (index $idx, pcr $cap): the next boot's SmartStep will fall"
 	fi
 	$RM -f "$f" "$s"
 }

@@ -19,9 +19,11 @@ elv_finding() {
 	    "$(printf '%s' "${SKIPPED# }" | $TR ' ' ',')"
 }
 
-# log_act -- syslog, the baseline record
+# log_act -- syslog, the baseline record. security.info: syslog.conf files
+# security.* in /var/log/security, root's; from notice on a line would also
+# reach /var/log/messages, which every local user reads.
 log_act() {
-	$LOGGER -t elvboot -p security.notice "$(elv_finding "$1")"
+	$LOGGER -t elvboot -p security.info "$(elv_finding "$1")"
 	# earlboot runs before syslogd: the line above reaches nobody. It is
 	# kept for elvbootd's replay_act (STARTUP, syslogd up), which re-logs
 	# every kept line and removes the file (no fish line
