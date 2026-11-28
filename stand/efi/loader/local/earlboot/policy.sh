@@ -29,6 +29,8 @@
 #   ELV_ESP        the ESP device of the boot medium (stage media record)
 #   ELV_ARM_DIR    the configuration set arm_act installs, disarm_act removes
 #   ELV_BEACON     host:port of the silent beacon (stage conf), may be empty
+#   ELV_KENV_MASK  the leaves of loader.trust.<gate> that leave the kenv
+#                  after the phases (ELEBAKE_KENV_MASK), may be empty
 #
 # Phases of this container (elebake reads this line):
 PHASES="SYSINIT MOUNTED"
@@ -67,6 +69,24 @@ elv_word_check() {
 elv_prologue() {
 	elv_word_check
 	ELV_ANSWER_MATCHED=0
+}
+
+# elv_epilogue -- what the generated script runs after the phases: the
+# leaves of ELV_KENV_MASK (the stage's ELEBAKE_KENV_MASK: the hash of the
+# answer typed at this boot, the salt) have had their one reader and leave
+# the kenv. mac_bootlock lets root unset exactly the leaves the loader
+# handed it in elvboot.kenv.mask; a leaf it does not know is refused there
+# and counted (security.mac.bootlock.denied), and kenv says so.
+elv_epilogue() {
+	local n r leaf
+	$KENV 2>/dev/null | while IFS='=' read -r n r; do
+		case "$n" in loader.trust.*.*) ;; *) continue ;; esac
+		r=${n#loader.trust.}; r=${r#*.}
+		for leaf in $ELV_KENV_MASK; do
+			[ "$r" = "$leaf" ] && $KENV -q -u "$n"
+		done
+	done
+	return 0
 }
 
 # --- firing predicates ---
