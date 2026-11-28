@@ -15,7 +15,14 @@
  * credential, root included, and counts the attempts (a refused scrub is
  * itself a finding: security.mac.bootlock.denied).
  *
- * Reading stays free: the evidence is meant to be read.
+ * Reading is root's: the namespace carries the salt of the answers, the
+ * hash of the answer typed at this boot and the state of the duress
+ * counter, and whether the names are there at all tells the decoy from the
+ * real root. A get of a protected name and every dump (the hook sees no
+ * names, so a dump is whole or refused) need the privilege that setting
+ * kenv needs -- root outside a jail. earlboot and elvbootd run as root.
+ * Refused reads are not counted: any user's kenv(1) would raise the
+ * finding.
  *
  * Assumes: the module is loaded by the LOADER (loader.conf
  * mac_bootlock_load="YES", covered by the veriexec manifest) so it is in
@@ -31,6 +38,7 @@
 #include <sys/param.h>
 #include <sys/kernel.h>
 #include <sys/module.h>
+#include <sys/priv.h>
 #include <sys/sysctl.h>
 #include <sys/systm.h>
 #include <sys/ucred.h>
@@ -89,7 +97,23 @@ bootlock_kenv_check_unset(struct ucred *cred __unused, char *name)
 	return (EPERM);
 }
 
+static int
+bootlock_kenv_check_get(struct ucred *cred, char *name)
+{
+	if (!bootlock_protected(name))
+		return (0);
+	return (priv_check_cred(cred, PRIV_KENV_SET));
+}
+
+static int
+bootlock_kenv_check_dump(struct ucred *cred)
+{
+	return (priv_check_cred(cred, PRIV_KENV_SET));
+}
+
 static struct mac_policy_ops bootlock_ops = {
+	.mpo_kenv_check_dump = bootlock_kenv_check_dump,
+	.mpo_kenv_check_get = bootlock_kenv_check_get,
 	.mpo_kenv_check_set = bootlock_kenv_check_set,
 	.mpo_kenv_check_unset = bootlock_kenv_check_unset,
 };
