@@ -120,16 +120,18 @@ extern const unsigned int	prerequisites_verify_n;
  *                    expectation reports that.
  * measure_setupmode  the firmware's SetupMode variable (0 = user mode, the
  *                    owner's keys are enrolled; 1 = anyone may enroll keys)
- * measure_board      sha256 of the board serial from SMBIOS -- THIS machine.
+ * measure_board      sha256 of the first usable of system UUID, planar
+ *                    serial and system serial from SMBIOS -- THIS machine.
  *                    Assumes the firmware exposes SMBIOS and that rewriting
  *                    it means opening the case (the seal tells).
  * measure_keys       sha256 over PK||KEK||db -- the owner's key store; a
  *                    re-enrolled or added certificate moves it. Absent when
  *                    none of the three variables can be read.
- * measure_marker     1 iff the boot entry's LoadOptions (argv) carry the
- *                    owner's marker token (expected digest compiled in): the
- *                    boot went through the provisioned Boot####, not a
- *                    fallback path. A wiped entry fails.
+ * measure_marker     sha256 of the owner's marker token, present iff the
+ *                    boot entry's LoadOptions (argv) carry it (expected
+ *                    digest compiled in): the boot went through the
+ *                    provisioned Boot####, not a fallback path. A wiped
+ *                    entry fails.
  * measure_strict     1 iff veriexec is verifying with the strict threshold
  *                    in force (runtime read of Verifying, mode-independent)
  * measure_ve_strict  1 iff /boot/loader.ve.strict exists, the marker file
@@ -165,7 +167,11 @@ struct measurement	measure_origin_verified(int argc, CHAR16 *argv[]);
  *                    DXE/runtime driver -- the bootkit class -- changes it.
  *                    Baseline: learned from a trusted boot (stage baseline
  *                    learn), the firmware update changes it legitimately.
- * measure_acpi       sha256 over every ACPI table (XSDT order). Baseline
+ * measure_acpi       sha256 over the ACPI tables of the learned set: the
+ *                    tables the XSDT (or RSDT) lists and the DSDT the FADT
+ *                    points to, which no root table lists. A table outside
+ *                    the set moves nothing; more tables than the inventory
+ *                    holds claim nothing. The FACS is not read. Baseline
  *                    learned; a BIOS update or a Setup change moves it.
  * measure_efivars    sha256 over every NON-VOLATILE EFI variable (name,
  *                    GUID, attributes, data; our own record excluded).

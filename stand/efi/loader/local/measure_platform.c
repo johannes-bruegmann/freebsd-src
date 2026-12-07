@@ -33,7 +33,8 @@ static EFI_GUID pciio_guid = EFI_PCI_IO_PROTOCOL_GUID;
  * AcpiTables and EfiVariables claim a SET the stage names (add
  * semantics, never an exclusion): LOADER_TRUST_ACPI_SET and
  * LOADER_TRUST_EFIVARS_SET, comma-separated identities -- an ACPI table as
- * <signature>/<OEM table id> (thirty SSDTs tell apart only so), an EFI
+ * <signature>/<OEM table id> (thirty SSDTs tell apart only so; a second
+ * table of one identity carries an ordinal, item_unique), an EFI
  * variable as <guid's first word>/<name>. The digest runs over the members'
  * digests in the set's order, so neither the firmware's enumeration order
  * nor an item outside the set can move it; a member the firmware no longer
@@ -257,13 +258,16 @@ image_item_id(EFI_LOADED_IMAGE *img, unsigned int index, char *id, size_t sz)
 }
 
 /*
- * The same firmware volume file loaded more than once -- illyria: 28 of
- * 333 images, a driver in its DXE and its SMM copy, with different
- * contents -- gets an ordinal: fv/4ac99a7c, fv/4ac99a7c~2, fv/4ac99a7c~3,
- * in handle order. Distinct identities, so each can be in the set.
+ * An identity the n items before it carry already gets an ordinal, in the
+ * order of enumeration: fv/4ac99a7c, fv/4ac99a7c~2, fv/4ac99a7c~3. The same
+ * firmware volume file loaded more than once -- illyria: 28 of 333 images,
+ * a driver in its DXE and its SMM copy, with different contents -- and two
+ * ACPI tables of one signature and OEM table id. Distinct identities, so
+ * each can be in the set; without the ordinal the set's digest would take
+ * the first of them for every one.
  */
 static void
-image_item_unique(struct item *it, unsigned int n)
+item_unique(const struct item *items, struct item *it, unsigned int n)
 {
 	unsigned int i, k = 1;
 	size_t len = strlen(it->id);
@@ -271,10 +275,10 @@ image_item_unique(struct item *it, unsigned int n)
 
 	memcpy(base, it->id, len + 1);
 	for (i = 0; i < n; i++) {
-		size_t l = strlen(image_items[i].id);
+		size_t l = strlen(items[i].id);
 
-		if (strncmp(image_items[i].id, base, len) == 0 &&
-		    (l == len || image_items[i].id[len] == '~'))
+		if (strncmp(items[i].id, base, len) == 0 &&
+		    (l == len || items[i].id[len] == '~'))
 			k++;
 	}
 	if (k > 1)
@@ -309,7 +313,7 @@ measure_images(int argc __unused, CHAR16 *argv[] __unused)
 		}
 		it = &image_items[images_n++];
 		image_item_id(img, (unsigned int)i, it->id, sizeof(it->id));
-		image_item_unique(it, images_n - 1);
+		item_unique(image_items, it, images_n - 1);
 		it->size = (uint32_t)img->ImageSize;
 		it->attrs = 0;
 		measurement_sha256(img->ImageBase, (size_t)img->ImageSize,
@@ -359,7 +363,8 @@ rd64(const uint8_t *p)
 
 /*
  * <signature>/<OEM table id>: the table header's bytes 0-3 and 16-23, the
- * id without trailing blanks, anything but [A-Za-z0-9_.-] as '_'.
+ * id without trailing blanks, anything but [A-Za-z0-9_.-] as '_'. No '~'
+ * comes out of a header: it starts the ordinal (item_unique).
  */
 static void
 acpi_item_id(const uint8_t *t, char *id, size_t sz)
@@ -369,7 +374,8 @@ acpi_item_id(const uint8_t *t, char *id, size_t sz)
 
 	for (i = 0; i < 4 && n + 2 < sz; i++) {
 		c = t[i];
-		id[n++] = (c >= 0x21 && c < 0x7f && c != ',' && c != '/') ?
+		id[n++] = (c >= 0x21 && c < 0x7f && c != ',' && c != '/' &&
+		    c != '~') ?
 		    (char)c : '_';
 	}
 	id[n++] = '/';
@@ -386,28 +392,70 @@ acpi_item_id(const uint8_t *t, char *id, size_t sz)
 	id[n] = '\0';
 }
 
-/* One table into the items and the list: its digest over the Length bytes. */
+/*
+ * One table into the items and the list: its digest over the Length bytes.
+ * A table the items have no room for sets *overflow.
+ */
 static void
-acpi_table_note(uint64_t phys, unsigned int *n, struct kenv_list *l)
+acpi_table_note(uint64_t phys, unsigned int *n, bool *overflow,
+    struct kenv_list *l)
 {
 	const uint8_t *t = (const uint8_t *)(uintptr_t)phys;
 	struct item *it;
 	uint32_t len;
 	char entry[ITEM_IDLEN + 24], d8[9];
 
-	if (t == NULL || *n >= ACPI_MAX)
+	if (t == NULL)
 		return;
 	len = rd32(t + 4);
 	if (len < 36 || len > 16 * 1024 * 1024)
 		return;
+	if (*n >= ACPI_MAX) {
+		*overflow = true;
+		return;
+	}
 	it = &acpi_items[(*n)++];
 	acpi_item_id(t, it->id, sizeof(it->id));
+	item_unique(acpi_items, it, *n - 1);
 	it->size = len;
 	it->attrs = 0;
 	measurement_sha256(t, len, it->digest);
 	hex8(it->digest, d8);
 	snprintf(entry, sizeof(entry), "%s:%u:%s", it->id, len, d8);
 	list_add(l, entry);
+}
+
+/*
+ * The address of the DSDT a FADT names, 0 when it names none: X_DSDT
+ * (offset 140) when the table reaches that far and the field is set, else
+ * DSDT (offset 40). The kernel chooses the same way (ACPICA,
+ * AcpiTbSelectAddress).
+ */
+static uint64_t
+fadt_dsdt(const uint8_t *t)
+{
+	uint32_t len = rd32(t + 4);
+
+	if (len >= 148 && rd64(t + 140) != 0)
+		return (rd64(t + 140));
+	if (len >= 44)
+		return (rd32(t + 40));
+	return (0);
+}
+
+/*
+ * One entry of the XSDT or RSDT, and behind a FADT the DSDT: no root table
+ * lists it, the FADT alone points to it.
+ */
+static void
+acpi_entry_note(uint64_t phys, unsigned int *n, bool *overflow,
+    struct kenv_list *l)
+{
+	const uint8_t *t = (const uint8_t *)(uintptr_t)phys;
+
+	acpi_table_note(phys, n, overflow, l);
+	if (t != NULL && memcmp(t, "FACP", 4) == 0)
+		acpi_table_note(fadt_dsdt(t), n, overflow, l);
 }
 
 struct measurement
@@ -419,6 +467,7 @@ measure_acpi(int argc __unused, CHAR16 *argv[] __unused)
 	uint32_t len, i, cnt;
 	uint64_t addr;
 	unsigned int n = 0;
+	bool overflow = false;
 
 	rsdp = efi_get_table(&acpi20_guid);
 	if (rsdp == NULL)
@@ -433,7 +482,8 @@ measure_acpi(int argc __unused, CHAR16 *argv[] __unused)
 			return (m);
 		cnt = (len - 36) / 8;
 		for (i = 0; i < cnt; i++)
-			acpi_table_note(rd64(xsdt + 36 + 8 * i), &n, &l);
+			acpi_entry_note(rd64(xsdt + 36 + 8 * i), &n, &overflow,
+			    &l);
 	} else {
 		rsdt = (const uint8_t *)(uintptr_t)rd32(rsdp + 16);
 		if (rsdt == NULL)
@@ -443,9 +493,12 @@ measure_acpi(int argc __unused, CHAR16 *argv[] __unused)
 			return (m);
 		cnt = (len - 36) / 4;
 		for (i = 0; i < cnt; i++)
-			acpi_table_note(rd32(rsdt + 36 + 4 * i), &n, &l);
+			acpi_entry_note(rd32(rsdt + 36 + 4 * i), &n, &overflow,
+			    &l);
 	}
 	list_flush(&l);
+	if (overflow)
+		return (m);		/* an incomplete inventory claims nothing */
 	if (!set_digest("acpi", LOADER_TRUST_ACPI_SET, acpi_items, n,
 	    m.value.digest))
 		return (m);
