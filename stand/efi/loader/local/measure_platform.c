@@ -56,7 +56,10 @@ static EFI_GUID pciio_guid = EFI_PCI_IO_PROTOCOL_GUID;
 #ifndef LOADER_TRUST_EFIVARS_SET
 #define	LOADER_TRUST_EFIVARS_SET	""
 #endif
-/* every variable any inventory record ever listed: not in the set on purpose, not foreign either */
+/* every identity any inventory record ever listed: not in the set on purpose, not foreign either */
+#ifndef LOADER_TRUST_ACPI_KNOWN
+#define	LOADER_TRUST_ACPI_KNOWN		""
+#endif
 #ifndef LOADER_TRUST_EFIVARS_KNOWN
 #define	LOADER_TRUST_EFIVARS_KNOWN	""
 #endif
@@ -195,10 +198,14 @@ measure_image(int argc __unused, CHAR16 *argv[] __unused)
 #ifndef LOADER_TRUST_IMAGES_SET
 #define	LOADER_TRUST_IMAGES_SET	""
 #endif
+#ifndef LOADER_TRUST_IMAGES_KNOWN
+#define	LOADER_TRUST_IMAGES_KNOWN	""
+#endif
 
 #define	IMAGES_MAX	512
 static struct item image_items[IMAGES_MAX];
-static unsigned int images_n;
+static unsigned int images_n;		/* items enumerated by measure_images */
+static bool images_done, images_overflow;
 
 /* PI: a file in a firmware volume, MEDIA_DEVICE_PATH subtype 6 (not in efidevp.h) */
 #define	MEDIA_PIWG_FW_FILE_DP	0x06
@@ -324,6 +331,8 @@ measure_images(int argc __unused, CHAR16 *argv[] __unused)
 	}
 	BS->FreePool(handles);
 	list_flush(&l);
+	images_done = true;
+	images_overflow = overflow;
 	if (overflow)
 		return (m);		/* an incomplete inventory claims nothing */
 	if (!set_digest("images", LOADER_TRUST_IMAGES_SET, image_items,
@@ -347,6 +356,8 @@ static EFI_GUID acpi10_guid = ACPI_TABLE_GUID;
 
 #define	ACPI_MAX	96
 static struct item acpi_items[ACPI_MAX];
+static unsigned int acpi_n;		/* items enumerated by measure_acpi */
+static bool acpi_done, acpi_overflow;
 
 static uint32_t
 rd32(const uint8_t *p)
@@ -497,6 +508,9 @@ measure_acpi(int argc __unused, CHAR16 *argv[] __unused)
 			    &l);
 	}
 	list_flush(&l);
+	acpi_n = n;
+	acpi_done = true;
+	acpi_overflow = overflow;
 	if (overflow)
 		return (m);		/* an incomplete inventory claims nothing */
 	if (!set_digest("acpi", LOADER_TRUST_ACPI_SET, acpi_items, n,
@@ -611,6 +625,23 @@ measure_efivars(int argc __unused, CHAR16 *argv[] __unused)
 	return (m);
 }
 
+/*
+ * --- the items beside a set ---
+ *
+ * A set's digest runs over its members only: an item the firmware shows
+ * beside them moves it by nothing. An ACPI table that was added -- an
+ * injected SSDT is AML the kernel runs -- an EFI image that was loaded
+ * beside the known ones -- a driver, an option ROM, the bootkit class --
+ * a boot entry someone added, BootPrev after a boot through the boot
+ * manager, HwErrRec0000 after a hardware event. These measurements count
+ * the items that are neither members of the learned set nor known from any
+ * earlier boot (LOADER_TRUST_<KIND>_KNOWN: every identity an imported
+ * record listed -- what the owner saw and left out on purpose, a table or
+ * a counter that moves every boot). 0 iff none. Absent when the set is
+ * empty (not configured is not claimed) and when the inventory behind it
+ * is not complete: it claims nothing.
+ */
+
 /* Is the identity a member of the compiled set? */
 static bool
 set_has(const char *set, const char *id)
@@ -630,58 +661,101 @@ set_has(const char *set, const char *id)
 	return (false);
 }
 
-/*
- * EfiVarsForeign: the non-volatile variables the firmware shows that are
- * neither members of the learned set nor known from any earlier boot
- * (LOADER_TRUST_EFIVARS_KNOWN: what the owner saw and left out on purpose,
- * a health counter that moves every boot) -- BootPrev after a boot through
- * the boot manager, HwErrRec0000 after a hardware event, a boot entry
- * someone added. The set digest cannot see them (it runs over the members
- * only); this claim counts them. 0 iff none. A tell, not a prompt (gate tellwatch).
- */
-static unsigned int foreign_count;
-static char foreign_names[200];
+struct foreign {
+	unsigned int	count;
+	char		names[200];	/* as many identities as fit, blank-joined */
+};
 
-struct measurement
-measure_efivars_foreign(int argc __unused, CHAR16 *argv[] __unused)
+static struct measurement
+foreign_measure(const char *name, const struct item *items, unsigned int n,
+    bool complete, const char *set, const char *known, struct foreign *f)
 {
-	struct measurement m = { .name = "EfiVarsForeign", .type = MEAS_BYTE };
+	struct measurement m = { .name = name, .type = MEAS_BYTE };
 	unsigned int i;
 	size_t used = 0;
 
-	if (LOADER_TRUST_EFIVARS_SET[0] == '\0')
+	f->count = 0;
+	f->names[0] = '\0';
+	if (set[0] == '\0' || !complete)
 		return (m);
-	if (!efi_done)
-		(void)measure_efivars(0, NULL);
-	if (efi_overflow)
-		return (m);
-	foreign_count = 0;
-	foreign_names[0] = '\0';
-	for (i = 0; i < efi_n; i++) {
-		if (set_has(LOADER_TRUST_EFIVARS_SET, efi_items[i].id) ||
-		    set_has(LOADER_TRUST_EFIVARS_KNOWN, efi_items[i].id))
+	for (i = 0; i < n; i++) {
+		if (set_has(set, items[i].id) || set_has(known, items[i].id))
 			continue;
-		foreign_count++;
-		if (used + strlen(efi_items[i].id) + 2 < sizeof(foreign_names)) {
+		f->count++;
+		if (used + strlen(items[i].id) + 2 < sizeof(f->names)) {
 			if (used > 0)
-				foreign_names[used++] = ' ';
-			(void)strlcpy(foreign_names + used, efi_items[i].id,
-			    sizeof(foreign_names) - used);
-			used += strlen(efi_items[i].id);
+				f->names[used++] = ' ';
+			(void)strlcpy(f->names + used, items[i].id,
+			    sizeof(f->names) - used);
+			used += strlen(items[i].id);
 		}
 	}
 	m.present = true;
-	m.value.byte = foreign_count > 255 ? 255 : foreign_count;
+	m.value.byte = f->count > 255 ? 255 : f->count;
 	return (m);
+}
+
+static void
+foreign_diagnose(const char *leaf, const struct foreign *f,
+    struct diagnosis *d)
+{
+	d->leaf = leaf;
+	snprintf(d->text, sizeof(d->text), "count=%u%s%s", f->count,
+	    f->names[0] != '\0' ? " " : "", f->names);
+}
+
+static struct foreign efi_foreign, acpi_foreign, images_foreign;
+
+/* A tell, not a prompt (gate tellwatch). */
+struct measurement
+measure_efivars_foreign(int argc __unused, CHAR16 *argv[] __unused)
+{
+	if (!efi_done)
+		(void)measure_efivars(0, NULL);
+	return (foreign_measure("EfiVarsForeign", efi_items, efi_n,
+	    efi_done && !efi_overflow, LOADER_TRUST_EFIVARS_SET,
+	    LOADER_TRUST_EFIVARS_KNOWN, &efi_foreign));
 }
 
 void
 diagnose_efivars_foreign(int argc __unused, CHAR16 *argv[] __unused,
     struct diagnosis *d)
 {
-	d->leaf = "efivars.foreign";
-	snprintf(d->text, sizeof(d->text), "count=%u%s%s", foreign_count,
-	    foreign_names[0] != '\0' ? " " : "", foreign_names);
+	foreign_diagnose("efivars.foreign", &efi_foreign, d);
+}
+
+struct measurement
+measure_acpi_foreign(int argc __unused, CHAR16 *argv[] __unused)
+{
+	if (!acpi_done)
+		(void)measure_acpi(0, NULL);
+	return (foreign_measure("AcpiForeign", acpi_items, acpi_n,
+	    acpi_done && !acpi_overflow, LOADER_TRUST_ACPI_SET,
+	    LOADER_TRUST_ACPI_KNOWN, &acpi_foreign));
+}
+
+void
+diagnose_acpi_foreign(int argc __unused, CHAR16 *argv[] __unused,
+    struct diagnosis *d)
+{
+	foreign_diagnose("acpi.foreign", &acpi_foreign, d);
+}
+
+struct measurement
+measure_images_foreign(int argc __unused, CHAR16 *argv[] __unused)
+{
+	if (!images_done)
+		(void)measure_images(0, NULL);
+	return (foreign_measure("ImagesForeign", image_items, images_n,
+	    images_done && !images_overflow, LOADER_TRUST_IMAGES_SET,
+	    LOADER_TRUST_IMAGES_KNOWN, &images_foreign));
+}
+
+void
+diagnose_images_foreign(int argc __unused, CHAR16 *argv[] __unused,
+    struct diagnosis *d)
+{
+	foreign_diagnose("images.foreign", &images_foreign, d);
 }
 
 /* --- PCI devices --- */

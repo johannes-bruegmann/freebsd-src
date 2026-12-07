@@ -324,6 +324,16 @@ struct measurement	measure_nvme(int argc, CHAR16 *argv[]);
  * measure_efivars_foreign number of non-volatile variables outside the
  *                       learned set and never seen by any boot (a tell:
  *                       BootPrev, HwErrRec, a new entry)
+ * measure_acpi_foreign  number of ACPI tables outside the learned set and
+ *                       never seen by any boot: a table that was added. The
+ *                       set's digest cannot see it; an injected SSDT is AML
+ *                       the kernel runs. Absent without a set and when the
+ *                       inventory is incomplete.
+ * measure_images_foreign number of loaded EFI images outside the learned
+ *                       set and never seen by any boot: a driver or an
+ *                       option ROM that was added -- the bootkit class the
+ *                       set's digest cannot see. Absent without a set and
+ *                       when the inventory is incomplete.
  * measure_firmware_boot_step 1 iff the firmware's own boot counter (a slice
  *                       of a vendor variable, loader.trust.firmware.counter.var)
  *                       advanced by exactly one since the record
@@ -339,6 +349,8 @@ struct measurement	measure_anchor_valid(int argc, CHAR16 *argv[]);
 struct measurement	measure_medium_switch(int argc, CHAR16 *argv[]);
 struct measurement	measure_unsafe_step(int argc, CHAR16 *argv[]);
 struct measurement	measure_efivars_foreign(int argc, CHAR16 *argv[]);
+struct measurement	measure_acpi_foreign(int argc, CHAR16 *argv[]);
+struct measurement	measure_images_foreign(int argc, CHAR16 *argv[]);
 struct measurement	measure_firmware_boot_step(int argc, CHAR16 *argv[]);
 struct measurement	measure_firmware_moved(int argc, CHAR16 *argv[]);
 
@@ -428,6 +440,8 @@ struct measurement	measure_ledger_prompted(int argc, CHAR16 *argv[]);
  * diagnose_medium_switch       medium: now=<letter>,last=<letter>
  * diagnose_unsafe_step         unsafe: current/recorded unsafe shutdowns
  * diagnose_efivars_foreign     efivars.foreign: count and the identities
+ * diagnose_acpi_foreign        acpi.foreign: count and the identities
+ * diagnose_images_foreign      images.foreign: count and the identities
  * diagnose_firmware_boot_step  firmware.counter: current/recorded
  * diagnose_firmware_moved      firmware.moving: now=<hex>,kept=<hex>,...
  */
@@ -460,6 +474,8 @@ void	diagnose_anchor_valid(int argc, CHAR16 *argv[], struct diagnosis *);
 void	diagnose_medium_switch(int argc, CHAR16 *argv[], struct diagnosis *);
 void	diagnose_unsafe_step(int argc, CHAR16 *argv[], struct diagnosis *);
 void	diagnose_efivars_foreign(int argc, CHAR16 *argv[], struct diagnosis *);
+void	diagnose_acpi_foreign(int argc, CHAR16 *argv[], struct diagnosis *);
+void	diagnose_images_foreign(int argc, CHAR16 *argv[], struct diagnosis *);
 void	diagnose_firmware_boot_step(int argc, CHAR16 *argv[], struct diagnosis *);
 void	diagnose_firmware_moved(int argc, CHAR16 *argv[], struct diagnosis *);
 
