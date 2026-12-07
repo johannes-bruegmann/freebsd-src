@@ -586,6 +586,34 @@ measure_keys(int argc __unused, CHAR16 *argv[] __unused)
 }
 
 /*
+ * SHA256 over dbx, the revocation list; absent without one. measure_keys
+ * stops at db: a dbx put back to an older one admits revoked loaders again
+ * and moves no key digest. dbx is the one key store that is meant to change
+ * (a revocation update), so its expectation is a kenv leaf the owner learns
+ * (a key expectation), never a compiled digest.
+ */
+struct measurement
+measure_revocations(int argc __unused, CHAR16 *argv[] __unused)
+{
+	struct measurement m = { .name = "Revocations", .type = MEAS_SHA256 };
+	unsigned char *buf;
+	size_t len = 0;
+
+	if (efi_getenv(&ImageSecurityDatabaseGUID, "dbx", NULL, &len) !=
+	    EFI_BUFFER_TOO_SMALL || len == 0)
+		return (m);
+	if ((buf = malloc(len)) == NULL)
+		return (m);
+	if (!EFI_ERROR(efi_getenv(&ImageSecurityDatabaseGUID, "dbx", buf,
+	    &len))) {
+		sha256_bytes(buf, len, m.value.digest);
+		m.present = true;
+	}
+	free(buf);
+	return (m);
+}
+
+/*
  * Boot entry marker, from the NVRAM boot entry's LoadOptions (argv). The
  * expected digest is compiled in, so the provider can recognise the marker
  * token; present iff it is found. A wiped Boot#### (empty LoadOptions) fails.
@@ -708,6 +736,22 @@ diagnose_keys(int argc __unused, CHAR16 *argv[] __unused, struct diagnosis *d)
 		snprintf(n, sizeof(n), "%llu", (unsigned long long)len);
 		(void)strlcat(d->text, n, sizeof(d->text));
 	}
+}
+
+/* The byte count of dbx, "none" without one: a list that shrank is the rollback in one number. */
+void
+diagnose_revocations(int argc __unused, CHAR16 *argv[] __unused,
+    struct diagnosis *d)
+{
+	size_t len = 0;
+
+	d->leaf = "revocations.bytes";
+	if (efi_getenv(&ImageSecurityDatabaseGUID, "dbx", NULL, &len) !=
+	    EFI_BUFFER_TOO_SMALL || len == 0)
+		(void)strlcpy(d->text, "none", sizeof(d->text));
+	else
+		snprintf(d->text, sizeof(d->text), "%llu",
+		    (unsigned long long)len);
 }
 
 /* The sanitised boot command line, marker token redacted as <marker>. */

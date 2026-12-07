@@ -35,7 +35,9 @@ static EFI_GUID pciio_guid = EFI_PCI_IO_PROTOCOL_GUID;
  * LOADER_TRUST_EFIVARS_SET, comma-separated identities -- an ACPI table as
  * <signature>/<OEM table id> (thirty SSDTs tell apart only so; a second
  * table of one identity carries an ordinal, item_unique), an EFI
- * variable as <guid's first word>/<name>. The digest runs over the members'
+ * variable as <guid's first word>/<name> (at most 40 characters of the
+ * name; two variables that share an identity tell apart by the ordinal). The
+ * identities are written in one alphabet, item_char. The digest runs over the members'
  * digests in the set's order, so neither the firmware's enumeration order
  * nor an item outside the set can move it; a member the firmware no longer
  * shows hashes as missing. An empty set measures nothing: not configured is
@@ -72,6 +74,22 @@ struct item {
 	uint32_t	attrs;
 	uint8_t		digest[SHA256_DIGEST_LENGTH];
 };
+
+/*
+ * The identity's alphabet: letters, digits, _ . and -, anything else as _.
+ * A comma, a colon and a slash are the lists' syntax, ~ starts the ordinal,
+ * and the identities travel on: into a boot record, into elebake's sets and
+ * known lists, into a make file. No name the firmware holds -- a table's
+ * signature, a variable's name, a file's name -- brings another character
+ * there.
+ */
+static char
+item_char(unsigned int c)
+{
+	return (((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+	    (c >= '0' && c <= '9') || c == '_' || c == '.' || c == '-') ?
+	    (char)c : '_');
+}
 
 struct kenv_list {
 	const char	*what;
@@ -239,19 +257,14 @@ image_item_id(EFI_LOADED_IMAGE *img, unsigned int index, char *id, size_t sz)
 			size_t n = (DevicePathNodeLength(last) -
 			    __offsetof(FILEPATH_DEVICE_PATH, PathName)) / sizeof(CHAR16);
 			size_t i, start = 0, k = 5;
-			unsigned char c;
 
 			/* the base name, in the identity's alphabet */
 			for (i = 0; i < n && fp->PathName[i] != 0; i++)
 				if (fp->PathName[i] == '\\' || fp->PathName[i] == '/')
 					start = i + 1;
 			snprintf(id, sz, "file/");
-			for (i = start; i < n && fp->PathName[i] != 0 && k + 1 < sz; i++) {
-				c = fp->PathName[i] < 0x80 ? (unsigned char)fp->PathName[i] : '_';
-				id[k++] = ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
-				    (c >= '0' && c <= '9') || c == '_' || c == '.' || c == '-') ?
-				    (char)c : '_';
-			}
+			for (i = start; i < n && fp->PathName[i] != 0 && k + 1 < sz; i++)
+				id[k++] = item_char(fp->PathName[i]);
 			id[k] = '\0';
 			if (k == 5 && k + 1 < sz) {
 				id[k++] = '-';
@@ -374,30 +387,21 @@ rd64(const uint8_t *p)
 
 /*
  * <signature>/<OEM table id>: the table header's bytes 0-3 and 16-23, the
- * id without trailing blanks, anything but [A-Za-z0-9_.-] as '_'. No '~'
- * comes out of a header: it starts the ordinal (item_unique).
+ * id without trailing blanks, both in the identity's alphabet (item_char:
+ * the signature ASF! is listed as ASF_).
  */
 static void
 acpi_item_id(const uint8_t *t, char *id, size_t sz)
 {
 	size_t n = 0, i, end = 24;
-	unsigned char c;
 
-	for (i = 0; i < 4 && n + 2 < sz; i++) {
-		c = t[i];
-		id[n++] = (c >= 0x21 && c < 0x7f && c != ',' && c != '/' &&
-		    c != '~') ?
-		    (char)c : '_';
-	}
+	for (i = 0; i < 4 && n + 2 < sz; i++)
+		id[n++] = item_char(t[i]);
 	id[n++] = '/';
 	while (end > 16 && (t[end - 1] == ' ' || t[end - 1] == '\0'))
 		end--;
-	for (i = 16; i < end && n + 1 < sz; i++) {
-		c = t[i];
-		id[n++] = ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
-		    (c >= '0' && c <= '9') || c == '_' || c == '.' || c == '-') ?
-		    (char)c : '_';
-	}
+	for (i = 16; i < end && n + 1 < sz; i++)
+		id[n++] = item_char(t[i]);
 	if (id[n - 1] == '/' && n + 1 < sz)
 		id[n++] = '-';
 	id[n] = '\0';
@@ -529,7 +533,42 @@ static EFI_GUID elv_guid = { 0xe1b00747, 0x5e1f, 0x4c0d,
 #define	EFIVARS_MAX	400
 static struct item efi_items[EFIVARS_MAX];
 static unsigned int efi_n;		/* items enumerated by measure_efivars */
-static bool efi_done, efi_overflow;
+static bool efi_done;
+static bool efi_overflow;		/* more than EFIVARS_MAX, or the enumeration broke off */
+
+/*
+ * A member's digest says which variable it is and not only what it holds:
+ * the whole GUID, the attributes (four bytes, low byte first), the whole
+ * name with its terminator as the firmware gave it, and the digest of the
+ * value. The identity carries the GUID's first word and a cut name in the
+ * identity's alphabet, so two variables can share one; here they differ.
+ * Attributes that changed -- RT on a variable that was boot-services only,
+ * the authenticated-write bit gone -- move the set like a changed value.
+ * The list keeps the value's digest: it is the evidence of what moves, and
+ * it stays comparable with the records of earlier loaders.
+ */
+static void
+efivar_member_digest(const EFI_GUID *guid, UINT32 attrs, const CHAR16 *name,
+    const uint8_t value[SHA256_DIGEST_LENGTH],
+    uint8_t out[SHA256_DIGEST_LENGTH])
+{
+	SHA256_CTX ctx;
+	uint8_t a[4];
+	size_t n;
+
+	a[0] = attrs & 0xff;
+	a[1] = (attrs >> 8) & 0xff;
+	a[2] = (attrs >> 16) & 0xff;
+	a[3] = (attrs >> 24) & 0xff;
+	for (n = 0; name[n] != 0; n++)
+		;
+	SHA256_Init(&ctx);
+	SHA256_Update(&ctx, guid, sizeof(*guid));
+	SHA256_Update(&ctx, a, sizeof(a));
+	SHA256_Update(&ctx, name, (n + 1) * sizeof(CHAR16));
+	SHA256_Update(&ctx, value, SHA256_DIGEST_LENGTH);
+	SHA256_Final(out, &ctx);
+}
 
 struct measurement
 measure_efivars(int argc __unused, CHAR16 *argv[] __unused)
@@ -543,6 +582,7 @@ measure_efivars(int argc __unused, CHAR16 *argv[] __unused)
 	UINTN nsz, dsz, cap = 1024;
 	UINT32 attrs;
 	uint8_t *data;
+	uint8_t value[SHA256_DIGEST_LENGTH];
 	EFI_STATUS st;
 	unsigned int n = 0;
 	bool overflow = false;
@@ -558,19 +598,23 @@ measure_efivars(int argc __unused, CHAR16 *argv[] __unused)
 			break;
 		if (st == EFI_BUFFER_TOO_SMALL) {
 			CHAR16 *bigger;
+			UINTN had = cap;
 
 			cap = nsz / sizeof(CHAR16) + 16;
 			bigger = malloc(cap * sizeof(CHAR16));
-			if (bigger == NULL)
+			if (bigger == NULL) {
+				overflow = true;
 				break;
-			memcpy(bigger, name, nsz > cap * sizeof(CHAR16) ?
-			    cap * sizeof(CHAR16) : nsz);
+			}
+			memcpy(bigger, name, had * sizeof(CHAR16));
 			free(name);
 			name = bigger;
 			continue;
 		}
-		if (EFI_ERROR(st))
+		if (EFI_ERROR(st)) {
+			overflow = true;
 			break;
+		}
 		if (memcmp(&guid, &elv_guid, sizeof(guid)) == 0)
 			continue;
 		dsz = 0;
@@ -584,27 +628,29 @@ measure_efivars(int argc __unused, CHAR16 *argv[] __unused)
 			break;
 		}
 		data = malloc(dsz);
-		if (data == NULL)
+		if (data == NULL) {
+			overflow = true;
 			break;
+		}
 		if (!EFI_ERROR(RS->GetVariable(name, &guid, &attrs, &dsz, data))) {
 			UINTN i;
 
-			for (i = 0; name[i] != 0; i++) {
-				if (i < sizeof(ascii) - 1)
-					ascii[i] = (name[i] >= 0x21 &&
-					    name[i] < 0x7f && name[i] != ',' &&
-					    name[i] != '/' && name[i] != ':') ?
-					    (char)name[i] : '_';
-			}
-			ascii[i < sizeof(ascii) - 1 ? i : sizeof(ascii) - 1] = '\0';
+			for (i = 0; name[i] != 0 && i < sizeof(ascii) - 1; i++)
+				ascii[i] = item_char(name[i]);
+			if (i == 0)
+				ascii[i++] = '-';
+			ascii[i] = '\0';
 			it = &efi_items[n++];
 			snprintf(it->id, sizeof(it->id), "%08x/%s",
 			    (unsigned int)guid.Data1, ascii);
+			item_unique(efi_items, it, n - 1);
 			it->size = (uint32_t)dsz;
 			it->attrs = attrs;
-			measurement_sha256(data, dsz, it->digest);
-			hex8(it->digest, d8);
-			/* <guid's first word>/<name>:<attrs>:<size>:<digest> */
+			measurement_sha256(data, dsz, value);
+			efivar_member_digest(&guid, attrs, name, value,
+			    it->digest);
+			hex8(value, d8);
+			/* <guid's first word>/<name>:<attrs>:<size>:<the value's digest> */
 			snprintf(entry, sizeof(entry), "%s:%x:%u:%s", it->id,
 			    (unsigned int)attrs, (unsigned int)dsz, d8);
 			list_add(&l, entry);

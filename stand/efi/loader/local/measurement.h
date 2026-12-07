@@ -127,6 +127,13 @@ extern const unsigned int	prerequisites_verify_n;
  * measure_keys       sha256 over PK||KEK||db -- the owner's key store; a
  *                    re-enrolled or added certificate moves it. Absent when
  *                    none of the three variables can be read.
+ * measure_revocations sha256 over dbx, the revocation list measure_keys
+ *                    leaves out: a dbx put back to an older one admits
+ *                    revoked loaders again. Absent without a dbx. The
+ *                    expectation is a kenv leaf the owner learns (a key
+ *                    expectation, gates of PHASE_KERNEL): a revocation
+ *                    update is relearned, not rebuilt. Assumes the firmware
+ *                    reports the dbx it enforces.
  * measure_marker     sha256 of the owner's marker token, present iff the
  *                    boot entry's LoadOptions (argv) carry it (expected
  *                    digest compiled in): the boot went through the
@@ -150,6 +157,7 @@ struct measurement	measure_secureboot(int argc, CHAR16 *argv[]);
 struct measurement	measure_setupmode(int argc, CHAR16 *argv[]);
 struct measurement	measure_board(int argc, CHAR16 *argv[]);
 struct measurement	measure_keys(int argc, CHAR16 *argv[]);
+struct measurement	measure_revocations(int argc, CHAR16 *argv[]);
 struct measurement	measure_marker(int argc, CHAR16 *argv[]);
 struct measurement	measure_strict(int argc, CHAR16 *argv[]);
 struct measurement	measure_ve_strict(int argc, CHAR16 *argv[]);
@@ -162,20 +170,28 @@ struct measurement	measure_origin_verified(int argc, CHAR16 *argv[]);
  *                    No compiled-in expectation is possible (the loader
  *                    cannot contain its own hash): publish-only; earlboot
  *                    compares it with the digest elebake deployed.
- * measure_images     sha256 over every EFI_LOADED_IMAGE the firmware holds
- *                    (base, size, image bytes, in the order of the learned set): an injected
- *                    DXE/runtime driver -- the bootkit class -- changes it.
- *                    Baseline: learned from a trusted boot (stage baseline
- *                    learn), the firmware update changes it legitimately.
+ * measure_images     sha256 over the loaded EFI images of the learned set
+ *                    (each image's bytes, in the set's order): a member
+ *                    that was replaced moves it. An image loaded beside
+ *                    the set -- an injected DXE/runtime driver, the bootkit
+ *                    class -- moves nothing here; measure_images_foreign
+ *                    counts it. Baseline: learned from a trusted boot
+ *                    (stage baseline learn), the firmware update changes
+ *                    it legitimately.
  * measure_acpi       sha256 over the ACPI tables of the learned set: the
  *                    tables the XSDT (or RSDT) lists and the DSDT the FADT
  *                    points to, which no root table lists. A table outside
  *                    the set moves nothing; more tables than the inventory
  *                    holds claim nothing. The FACS is not read. Baseline
  *                    learned; a BIOS update or a Setup change moves it.
- * measure_efivars    sha256 over every NON-VOLATILE EFI variable (name,
- *                    GUID, attributes, data; our own record excluded).
- *                    Baseline learned; BootOrder edits move it.
+ * measure_efivars    sha256 over the non-volatile EFI variables of the
+ *                    learned set (per member the whole GUID, the
+ *                    attributes, the whole name and the value; our own
+ *                    record is never listed). A variable outside the set
+ *                    moves nothing here; measure_efivars_foreign counts a
+ *                    new one. Absent when the enumeration is incomplete.
+ *                    Baseline learned; BootOrder edits move it when
+ *                    BootOrder is a member.
  * measure_pci        sha256 over the PCI device list (segment/bus/device/
  *                    function, vendor:device) -- a hardware implant is a
  *                    new device. Assumes the implant enumerates; a purely
@@ -412,6 +428,7 @@ struct measurement	measure_ledger_prompted(int argc, CHAR16 *argv[]);
  * diagnose_prerequisites_verify verify.missing: comma list of the VERIFY
  *                              prerequisites that did not verify
  * diagnose_keys                keys.bytes: byte counts of PK,KEK,db
+ * diagnose_revocations         revocations.bytes: byte count of dbx
  * diagnose_marker              argv: the boot command line, marker redacted
  * diagnose_images              images.count: number of loaded EFI images
  * diagnose_witness             witness.state: every listed witness with
@@ -449,6 +466,7 @@ void	diagnose_origin(int argc, CHAR16 *argv[], struct diagnosis *);
 void	diagnose_prerequisites_exist(int argc, CHAR16 *argv[], struct diagnosis *);
 void	diagnose_prerequisites_verify(int argc, CHAR16 *argv[], struct diagnosis *);
 void	diagnose_keys(int argc, CHAR16 *argv[], struct diagnosis *);
+void	diagnose_revocations(int argc, CHAR16 *argv[], struct diagnosis *);
 void	diagnose_marker(int argc, CHAR16 *argv[], struct diagnosis *);
 void	diagnose_images(int argc, CHAR16 *argv[], struct diagnosis *);
 void	diagnose_pci(int argc, CHAR16 *argv[], struct diagnosis *);
