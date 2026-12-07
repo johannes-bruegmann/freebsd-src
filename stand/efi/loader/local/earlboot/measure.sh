@@ -185,6 +185,12 @@ measure_flag_unlocked() {
 	[ "$ELV_WORD_OK" = 1 ] || return 0
 	printf '%s\n' "$ELV_UNLOCKED"
 }
+# measure_flag_code <gate> -- the code bit: the TPM answered for this boot
+# (0/1), only meaningful when the word verified
+measure_flag_code() {
+	[ "$ELV_WORD_OK" = 1 ] || return 0
+	printf '%s\n' "$ELV_CODE"
+}
 # measure_flag_taint_open <gate> -- 1 iff the boot is tainted AND nobody
 # unlocked it: a boot on a fallen gate without the owner's override. Taint
 # with an unlock is not a custody failure but a note (unlock_note_act):
@@ -400,7 +406,7 @@ measure_answer_matched() {
 # diagnose_kenv -- the loader.trust.* publications as one line
 diagnose_kenv() { $KENV 2>/dev/null | $GREP "^loader\.trust\." | $TR '\n' ' '; }
 # diagnose_word -- ok/taint/duress/prompted as the word check learned them
-diagnose_word() { printf 'ok=%s taint=%s duress=%s prompted=%s unlocked=%s\n' "$ELV_WORD_OK" "$ELV_TAINT" "$ELV_DURESS" "$ELV_PROMPTED" "$ELV_UNLOCKED"; }
+diagnose_word() { printf 'ok=%s taint=%s duress=%s prompted=%s unlocked=%s code=%s\n' "$ELV_WORD_OK" "$ELV_TAINT" "$ELV_DURESS" "$ELV_PROMPTED" "$ELV_UNLOCKED" "$ELV_CODE"; }
 # diagnose_book -- the book's last line (counter and stamp)
 diagnose_book() { [ -f "$ELV_STATE/book" ] && $TAIL -1 "$ELV_STATE/book"; }
 # diagnose_smart <nvmeN> -- power cycles, power-on hours, unsafe shutdowns

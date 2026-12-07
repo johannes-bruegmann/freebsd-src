@@ -43,6 +43,7 @@
 #include "evidence.h"
 #include "clock.h"
 #include "record.h"
+#include "code.h"
 #include "nvme.h"
 
 #define	LISTLEN	192
@@ -63,6 +64,7 @@ halt_boot(const char *why)
 	 */
 	tpm_keyfile_wipe();
 	geli_keys_wipe();
+	code_wipe();
 	printf("powering off in ten seconds\n");
 	delay(10 * 1000000);
 	RS->ResetSystem(EfiResetShutdown, EFI_SUCCESS, 0, NULL);
@@ -526,6 +528,29 @@ action_confirm(const struct appraisal *a)
 #define	UNLOCK_ITERATIONS	100000
 #define	UNLOCK_SALT_LEN		8
 
+/*
+ * The unlock value is what PBKDF2 makes of the unlock passphrase; the
+ * binary carries its hex. It reaches this comparison from two sources:
+ * typed (unlock_owner) or out of the TPM's sealed object (code.h).
+ */
+static bool
+unlock_value_matches(const uint8_t key[static SHA256_DIGEST_LENGTH])
+{
+#if !defined(LOADER_TRUST_UNLOCK_SECRET) || !defined(LOADER_TRUST_RECORD_SALT)
+	(void)key;
+	return (false);
+#else
+	char hash[2 * SHA256_DIGEST_LENGTH + 1];
+	bool ok;
+
+	hex_of(key, SHA256_DIGEST_LENGTH, hash);
+	ok = strlen(hash) == strlen(LOADER_TRUST_UNLOCK_SECRET) &&
+	    ct_equal(hash, LOADER_TRUST_UNLOCK_SECRET, strlen(hash));
+	explicit_bzero(hash, sizeof(hash));
+	return (ok);
+#endif
+}
+
 static bool
 unlock_owner(const struct appraisal *a)
 {
@@ -533,10 +558,9 @@ unlock_owner(const struct appraisal *a)
 	return (false);
 #else
 	static const char salt[] = LOADER_TRUST_RECORD_SALT;
-	static const char hx[] = "0123456789abcdef";
-	char got[128], hash[2 * SHA256_DIGEST_LENGTH + 1];
+	char got[128];
 	uint8_t key[SHA256_DIGEST_LENGTH];
-	size_t i;
+	bool ok;
 	int tries;
 
 	if (strlen(salt) < UNLOCK_SALT_LEN)
@@ -548,19 +572,12 @@ unlock_owner(const struct appraisal *a)
 		pkcs5v2_genkey_raw(key, sizeof(key), (const uint8_t *)salt, UNLOCK_SALT_LEN,
 		    (const uint8_t *)got, strlen(got), UNLOCK_ITERATIONS);
 		explicit_bzero(got, sizeof(got));
-		for (i = 0; i < sizeof(key); i++) {
-			hash[2 * i] = hx[key[i] >> 4];
-			hash[2 * i + 1] = hx[key[i] & 0x0f];
-		}
-		hash[2 * i] = '\0';
+		ok = unlock_value_matches(key);
 		explicit_bzero(key, sizeof(key));
-		if (strlen(hash) == strlen(LOADER_TRUST_UNLOCK_SECRET) &&
-		    ct_equal(hash, LOADER_TRUST_UNLOCK_SECRET, strlen(hash))) {
-			explicit_bzero(hash, sizeof(hash));
+		if (ok) {
 			evidence_set_unlocked();	/* the word tells earlboot */
 			return (true);
 		}
-		explicit_bzero(hash, sizeof(hash));
 		printf("wrong.\n");
 	}
 	halt_boot("locked");
@@ -601,17 +618,77 @@ ledger_failed_show(const struct appraisal *a)
 	}
 }
 
+/*
+ * Two sources for the one unlock value. With the code configured
+ * (code.h) the TPM answers first: it released its object only because
+ * this boot's measurements are the sealed boot's, and the value in it
+ * meets the hash -- the quiet boot, nothing is asked, the ledger says
+ * "code". Otherwise the owner answers by hand as ever, and the ledger
+ * says "unlocked". Bound to when_always the TPM decides between quiet
+ * and loud; bound to when_fail without the code leaves it is the dialog
+ * of a fallen gate.
+ */
 static void
 action_unlock(const struct appraisal *a)
 {
+	const struct code_state *cs = code_state();
 	char failed[LISTLEN];
 
+	if (cs->opened && unlock_value_matches(cs->unlock)) {
+		code_wipe();
+		evidence_set_code();
+		return;
+	}
+	code_wipe();
+	evidence_note_prompted();
 	list_by_verdict(a, VERDICT_FAIL, failed, sizeof(failed));
-	printf("\n*** %s: verification failed [%s] ***\n", a->gate->name, failed);
-	if (strstr(failed, "LedgerFailed") != NULL)
+	if (cs->configured)
+		printf("\n*** %s: the TPM did not answer for this boot (%s) ***\n",
+		    a->gate->name, cs->reason);
+	if (!cs->configured || failed[0] != '\0')
+		printf("\n*** %s: verification failed [%s] ***\n", a->gate->name, failed);
+	if (cs->configured || strstr(failed, "LedgerFailed") != NULL)
 		ledger_failed_show(a);
 	if (!unlock_owner(a))
 		printf("no unlock secret compiled in -- continuing.\n");
+}
+
+/*
+ * The measure register and the code before the passphrase (code.h).
+ * extend_act folds its gate's measurements; code_act lets the TPM judge
+ * and shows the owner what it released: the digits of this half minute
+ * and of the next, to compare with the second device BEFORE anything is
+ * typed. "no code" names the reason and every gate that published a
+ * failed list -- the loader's own comparison, here only as explanation.
+ */
+static void
+action_extend(const struct appraisal *a)
+{
+	code_extend(a);
+}
+
+static void
+action_code(const struct appraisal *a)
+{
+	const struct code_state *cs = code_state();
+	char now[CODE_DIGITS + 1], next[CODE_DIGITS + 1], failed[LISTLEN];
+	unsigned int left;
+
+	if (evidence()->silence)
+		return;
+	if (code_digits(now, next, &left)) {
+		printf("\n%s: code %.3s %s  (%us, then %.3s %s)\n", a->gate->name,
+		    now, now + 3, left, next, next + 3);
+		explicit_bzero(now, sizeof(now));
+		explicit_bzero(next, sizeof(next));
+		return;
+	}
+	printf("\n*** %s: no code (%s) ***\n", a->gate->name,
+	    cs->opened ? "no RTC" : cs->reason);
+	list_by_verdict(a, VERDICT_FAIL, failed, sizeof(failed));
+	if (failed[0] != '\0')
+		printf("    %s: %s\n", a->gate->name, failed);
+	ledger_failed_show(a);
 }
 
 #define	OFFER_WAIT_S	3
@@ -790,32 +867,22 @@ action_single(const struct appraisal *a __unused)
  * The handover word: HMAC(HMAC(word secret, "handover"),
  * "<ledger hex>|<counter>|<flags>"). earlboot recomputes it from the
  * same inputs it can see (the published ledger and counter) plus the flags
- * it CANNOT see -- so it learns the flags by trying all thirty-two: bit 1
- * taint, bit 2 duress, bit 4 prompted, bit 8 unlocked, bit 16 rescue. Nothing else is derivable from the word. The
+ * it CANNOT see -- so it learns the flags by trying all sixty-four: bit 1
+ * taint, bit 2 duress, bit 4 prompted, bit 8 unlocked, bit 16 rescue, bit 32
+ * code. Nothing else is derivable from the word. The
  * message is ASCII so a shell reproduces it byte for byte with openssl.
  */
 static void
 action_handover(const struct appraisal *a)
 {
-	const struct evidence *e = evidence();
 	const struct record_state *rs = record_state();
 	uint8_t d[SHA256_DIGEST_LENGTH], w[SHA256_DIGEST_LENGTH];
 	uint64_t counter = rs->valid ? rs->prev.counter + 1 : 1;
-	unsigned int flags = 0;
+	unsigned int flags = evidence_flags();
 	char hex[2 * SHA256_DIGEST_LENGTH + 1], msg[128];
 
 	if (!word_secret_present())
 		return;
-	if (e->taint)
-		flags |= RECORD_F_TAINT;
-	if (e->duress)
-		flags |= RECORD_F_DURESS;	/* the TPM's verdict (tpm_keyfile.c) */
-	if (e->prompted > 0)
-		flags |= RECORD_F_PROMPTED;
-	if (e->unlocked)
-		flags |= RECORD_F_UNLOCKED;
-	if (e->rescue)
-		flags |= RECORD_F_RESCUE;
 	evidence_digest(d);
 	hex_of(d, sizeof(d), hex);
 	snprintf(msg, sizeof(msg), "%s|%llu|%u", hex,
@@ -865,6 +932,8 @@ ACTION_DEFINE(sentinel, action_sentinel);
 ACTION_DEFINE(record,   action_record);
 ACTION_DEFINE(confirm,  action_confirm);
 ACTION_DEFINE(unlock,   action_unlock);
+ACTION_DEFINE(extend,   action_extend);
+ACTION_DEFINE(code,     action_code);
 ACTION_DEFINE(tarpit,   action_tarpit);
 ACTION_DEFINE(reveal,   action_reveal);
 ACTION_DEFINE(taint,    action_taint);

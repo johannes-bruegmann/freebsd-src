@@ -62,7 +62,7 @@ static EFI_FILE_HANDLE medium_open(const char *name, bool write);
 
 /* ------------------------------------------------------------ crypto */
 
-static void
+void
 hmac_sha256(const uint8_t *key, size_t klen, const void *msg, size_t mlen,
     uint8_t out[static SHA256_DIGEST_LENGTH])
 {
@@ -535,8 +535,6 @@ const uint8_t record_cap_digest[SHA256_DIGEST_LENGTH] = {
 	0x5b, 0x81, 0x7e, 0xe5, 0x57, 0xa7, 0x0e, 0x8f
 };
 
-static bool	leaf_u32(const char *name, uint32_t *out);
-
 /* The per-boot counter index the record steps: loader.trust.tpm.record.nv, or no counter. */
 bool
 record_counter_index(uint32_t *out)
@@ -544,7 +542,7 @@ record_counter_index(uint32_t *out)
 	return (leaf_u32("loader.trust.tpm.record.nv", out));
 }
 
-static bool
+bool
 leaf_u32(const char *name, uint32_t *out)
 {
 	const char *v = getenv(name);

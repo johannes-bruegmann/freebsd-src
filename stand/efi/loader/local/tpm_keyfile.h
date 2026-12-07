@@ -89,6 +89,8 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include <crypto/sha2/sha256.h>
+
 struct tpm_keyfile_state {
 	bool		 configured;	/* at least one leaf is set */
 	bool		 unsealed;	/* the TPM released the bytes */
@@ -105,5 +107,9 @@ struct tpm_keyfile_state {
 void	tpm_keyfile_prepare(const char *passphrase);
 void	tpm_keyfile_wipe(void);			/* zeros over every placed key file: a boot that halts */
 const struct tpm_keyfile_state *tpm_keyfile_state(void);
+/* The storage key of every salted session: the handle of loader.trust.tpm.key.handle
+ * and the baseline's digest, once the key behind the handle is that one. */
+bool	tpm_keyfile_storage_key(uint32_t *keyhandle,
+	    uint8_t digest[static SHA256_DIGEST_LENGTH], const char **reason);
 
 #endif /* _LOCAL_TPM_KEYFILE_H_ */

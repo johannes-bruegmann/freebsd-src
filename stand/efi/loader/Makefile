@@ -34,6 +34,7 @@ SRCS=	autoload.c \
 	claim.c \
 	gate.c \
 	action.c \
+	code.c \
 	policy.c \
 	evidence.c \
 	clock.c \

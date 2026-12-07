@@ -25,6 +25,7 @@
 #include "policy.h"
 #include "evidence.h"
 #include "record.h"
+#include "code.h"
 #include "geli_open.h"
 
 /* --- firing predicates (open catalog) --- */
@@ -193,25 +194,6 @@ rescue_divert(void)
 	printf("rescue: diverting to %s, the pool read-only (acknowledged at the loader phase)\n", note);
 }
 
-static uint8_t
-record_flags(void)
-{
-	const struct evidence *e = evidence();
-	uint8_t f = 0;
-
-	if (e->taint)
-		f |= RECORD_F_TAINT;
-	if (e->duress)
-		f |= RECORD_F_DURESS;
-	if (e->prompted > 0)
-		f |= RECORD_F_PROMPTED;
-	if (e->unlocked)
-		f |= RECORD_F_UNLOCKED;
-	if (e->rescue)
-		f |= RECORD_F_RESCUE;
-	return (f);
-}
-
 /* The after-phase of a phase (policy.h): the enum keeps it right behind. */
 static enum phase
 post_of(enum phase ph)
@@ -345,6 +327,8 @@ local_run(enum phase ph, int argc, CHAR16 *argv[])
 	for (p = phase_policies(post); p->gate != NULL; p++)
 		policy_run(post, p, argc, argv);
 	if (ph == PHASE_KERNEL) {
+		(void)code_state();	/* a configured measure register is capped on every boot, code_act bound or not */
+		code_wipe();
 		geli_open_ensure();
 		if (evidence()->duress) {
 			record_cap();	/* the anchor index closes for the decoy root too */
@@ -353,7 +337,7 @@ local_run(enum phase ph, int argc, CHAR16 *argv[])
 		}
 		if (evidence()->rescue)
 			rescue_divert();
-		(void)record_commit(record_flags());
+		(void)record_commit(evidence_flags());
 		record_cap();		/* after the anchor's write, on every path */
 	}
 }

@@ -209,6 +209,39 @@ tpm_keyfile_wipe(void)
 	}
 }
 
+/*
+ * The storage key the sessions are salted to must be the one the
+ * baseline names: without the baseline nothing is tried (a session
+ * to a key the firmware chose would hand it the salt and an offline
+ * oracle on the passphrase); with it, only a key whose name matches.
+ */
+bool
+tpm_keyfile_storage_key(uint32_t *keyhandle,
+    uint8_t digest[static SHA256_DIGEST_LENGTH], const char **reason)
+{
+	uint8_t kd[SHA256_DIGEST_LENGTH];
+
+	if (!parse_handle(getenv("loader.trust.tpm.key.handle"), keyhandle)) {
+		*reason = "bad key.handle";
+		return (false);
+	}
+	if (!key_digest_baseline(digest)) {
+		*reason = "incomplete: no storage key baseline (LOADER_TRUST_TPM_KEY_DIGEST, stage tpm key)";
+		return (false);
+	}
+	if (!tpm_key_digest(*keyhandle, kd)) {
+		*reason = "storage key unread";
+		return (false);
+	}
+	if (!evidence()->silence)
+		hex_publish("loader.trust.tpm.key.sha256", kd, sizeof(kd));
+	if (!ct_equal(kd, digest, sizeof(kd))) {
+		*reason = "storage key is not the one in the baseline";
+		return (false);
+	}
+	return (true);
+}
+
 void
 tpm_keyfile_prepare(const char *passphrase)
 {
@@ -222,7 +255,7 @@ tpm_keyfile_prepare(const char *passphrase)
 	const char *sealed = getenv("loader.trust.tpm.duress.count.sealed");
 	const char *dp = getenv("loader.trust.tpm.decoy.providers");
 	uint8_t secret[TPM_KEYFILE_MAX], auth[SHA256_DIGEST_LENGTH];
-	uint8_t kd[SHA256_DIGEST_LENGTH], base[SHA256_DIGEST_LENGTH], *kdp = NULL;
+	uint8_t kd[SHA256_DIGEST_LENGTH];
 	uint8_t sealed8[8];
 	char h1[16];
 	const char *h2;
@@ -248,10 +281,6 @@ tpm_keyfile_prepare(const char *passphrase)
 		st.reason = "incomplete: key.handle, keyfile.handles, providers, "
 		    "pcrs, duress.nv, duress.count.nv, duress.count.sealed, "
 		    "decoy.providers";
-		return;
-	}
-	if (!parse_handle(kh, &keyhandle)) {
-		st.reason = "bad key.handle";
 		return;
 	}
 	/* handles: the owner's object, then the duress one */
@@ -290,28 +319,9 @@ tpm_keyfile_prepare(const char *passphrase)
 		return;
 	}
 	read_indices(cntindex);
-	/*
-	 * The storage key the sessions are salted to must be the one the
-	 * baseline names: without the baseline nothing is tried (a session
-	 * to a key the firmware chose would hand it the salt and an offline
-	 * oracle on the passphrase); with it, only a key whose name matches.
-	 */
-	if (!key_digest_baseline(base)) {
-		st.reason = "incomplete: no storage key baseline (LOADER_TRUST_TPM_KEY_DIGEST, stage tpm key)";
+	if (!tpm_keyfile_storage_key(&keyhandle, kd, &st.reason))
 		return;
-	}
-	if (!tpm_key_digest(keyhandle, kd)) {
-		st.reason = "storage key unread";
-		return;
-	}
-	if (!evidence()->silence)
-		hex_publish("loader.trust.tpm.key.sha256", kd, sizeof(kd));
-	if (!ct_equal(kd, base, sizeof(kd))) {
-		st.reason = "storage key is not the one in the baseline";
-		return;
-	}
 	st.verified = true;
-	kdp = base;
 	/* the auth value: SHA256 of the line, what tpm2_create -p and
 	 * tpm2_nvdefine -p took (elebake stage tpm seal, stage tpm duress) */
 	SHA256_Init(&ctx);
@@ -336,13 +346,13 @@ tpm_keyfile_prepare(const char *passphrase)
 			{ .op = TPM_POLICY_PCR, .mask = mask },
 		};
 
-		ok = tpm_unseal(keyhandle, kdp, handle, owner,
+		ok = tpm_unseal(keyhandle, kd, handle, owner,
 		    TPM_KEYFILE_STEPS(owner), auth, sizeof(auth), secret,
 		    sizeof(secret), &len);
 		if (!ok) {
 			const char *why = tpm_last_error();
 
-			if (duress != 0 && tpm_unseal(keyhandle, kdp, duress,
+			if (duress != 0 && tpm_unseal(keyhandle, kd, duress,
 			    decoy, TPM_KEYFILE_STEPS(decoy), NULL, 0, secret,
 			    sizeof(secret), &len)) {
 				ok = true;

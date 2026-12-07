@@ -105,6 +105,7 @@ struct anchor_state {
 #define	RECORD_F_DURESS		0x02
 #define	RECORD_F_PROMPTED	0x04
 #define	RECORD_F_UNLOCKED	0x08	/* unlock_act took the passphrase: the owner overrode a gate */
+#define	RECORD_F_CODE		0x20	/* unlock_act took the TPM's unlock value: the measurements were the sealed boot's */
 #define	RECORD_F_RESCUE		0x10	/* offer_act: the owner chose the rescue root, the TPM was not asked */
 
 /* The sealed form as stored: nonce || ciphertext(body) || mac */
@@ -154,6 +155,11 @@ void		 record_ikm_fingerprint(char out[9]);
 bool	record_commit(uint8_t flags);
 void	record_cap(void);			/* the cap PCR extended once, at the end of every KERNEL phase */
 bool	record_counter_index(uint32_t *out);	/* loader.trust.tpm.record.nv: the per-boot counter index, or none */
+
+/* RFC 2104 over SHA256, and a leaf read as a 32-bit number (whole string, any base). */
+void	hmac_sha256(const uint8_t *key, size_t klen, const void *msg, size_t mlen,
+	    uint8_t out[static SHA256_DIGEST_LENGTH]);
+bool	leaf_u32(const char *name, uint32_t *out);
 
 /* Derived-key helper of the record itself (keys from the passphrase). */
 void	record_hmac(const char *purpose, const void *msg, size_t len,

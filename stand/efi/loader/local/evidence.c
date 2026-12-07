@@ -17,6 +17,7 @@
 #include "claim.h"
 #include "gate.h"
 #include "evidence.h"
+#include "record.h"		/* RECORD_F_* */
 
 static struct evidence E;
 
@@ -87,9 +88,11 @@ evidence_note_action(const char *name)
 	 * Only actions at which a SECRET is typed count: the prompted bit of
 	 * the handover word means "a hidden line was read", not "a key was
 	 * pressed" -- report_act's pause and reveal_act's words do not.
+	 * unlock_act counts itself (evidence_note_prompted): it asks only
+	 * when the TPM did not answer for the owner.
 	 */
 	static const char *const interactive[] = { "prompt", "sentinel",
-	    "confirm", "unlock", NULL };
+	    "confirm", NULL };
 	unsigned int i;
 
 	for (i = 0; interactive[i] != NULL; i++)
@@ -97,6 +100,12 @@ evidence_note_action(const char *name)
 			E.prompted++;
 			return;
 		}
+}
+
+void
+evidence_note_prompted(void)
+{
+	E.prompted++;
 }
 
 void
@@ -135,6 +144,32 @@ void
 evidence_set_unlocked(void)
 {
 	E.unlocked = true;
+}
+
+void
+evidence_set_code(void)
+{
+	E.code = true;
+}
+
+uint8_t
+evidence_flags(void)
+{
+	uint8_t f = 0;
+
+	if (E.taint)
+		f |= RECORD_F_TAINT;
+	if (E.duress)
+		f |= RECORD_F_DURESS;	/* the TPM's verdict (tpm_keyfile.c) */
+	if (E.prompted > 0)
+		f |= RECORD_F_PROMPTED;
+	if (E.unlocked)
+		f |= RECORD_F_UNLOCKED;
+	if (E.rescue)
+		f |= RECORD_F_RESCUE;
+	if (E.code)
+		f |= RECORD_F_CODE;
+	return (f);
 }
 
 void

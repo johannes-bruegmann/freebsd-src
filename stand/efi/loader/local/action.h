@@ -51,7 +51,17 @@
  *               unlock passphrase (the one hash in the binary,
  *               LOADER_TRUST_UNLOCK_SECRET), three tries, then halt; no
  *               hash compiled in: report and continue. Opens nothing,
- *               tells no second role apart
+ *               tells no second role apart. With the code configured
+ *               (code.h) the TPM's sealed unlock value answers first and
+ *               nothing is asked: bound to when_always, the TPM decides
+ *               between the quiet boot and the dialog
+ * extend_act    fold the gate's measurements (name and value, not the
+ *               verdict) into the measure register (code.h); bind it
+ *               to every gate the code shall depend on, before code_act
+ * code_act      extend the register into its PCR, let the TPM release the
+ *               code object, cap the register, show the six digits of
+ *               this half minute -- or "no code", the reason and the
+ *               fallen claims. Bind it before the dialog of the boot
  * tarpit_act    sleep 2^attempts seconds before a prompt; assumes the
  *               coercer cannot afford to wait
  *
@@ -115,6 +125,8 @@ extern const struct action	sentinel_act;
 extern const struct action	record_act;
 extern const struct action	confirm_act;
 extern const struct action	unlock_act;
+extern const struct action	extend_act;
+extern const struct action	code_act;
 extern const struct action	tarpit_act;
 extern const struct action	reveal_act;
 extern const struct action	taint_act;
