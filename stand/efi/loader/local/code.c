@@ -24,7 +24,7 @@
 #include "tpm_keyfile.h"	/* tpm_keyfile_storage_key */
 
 #define	CODE_PCR_FIRST	8	/* 0..7 are the firmware's */
-#define	CODE_PCR_LAST	23
+#define	CODE_PCR_LAST	15	/* 16 and 23 reset from locality 0, 17..22 are the DRTM's */
 
 static const char code_cap_label[] = "elvboot code cap";
 
@@ -159,7 +159,7 @@ code_open(void)
 	}
 	if (!leaf_u32("loader.trust.tpm.measure.pcr", &pcr) ||
 	    pcr < CODE_PCR_FIRST || pcr > CODE_PCR_LAST) {
-		S.reason = "bad tpm.measure.pcr (8..23)";
+		S.reason = "bad tpm.measure.pcr (8..15)";
 		return;
 	}
 	if (leaf_u32("loader.trust.tpm.cap.pcr", &cappcr) && cappcr == pcr) {
